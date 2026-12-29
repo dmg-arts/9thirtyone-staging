@@ -1923,6 +1923,268 @@ check('a request dated to open later refuses submissions too', () => {
   if (!/not opened/i.test(out.error)) throw new Error(out.error);
 });
 
+/** The same instant as `d`, spelled with an explicit UTC offset instead of `Z`. */
+function offsetSpelling(d, offsetMinutes) {
+  const shifted = new Date(d.getTime() + offsetMinutes * 60 * 1000);
+  const sign = offsetMinutes < 0 ? '-' : '+';
+  const abs = Math.abs(offsetMinutes);
+  const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+  const mm = String(abs % 60).padStart(2, '0');
+  return `${shifted.toISOString().replace(/\.\d{3}Z$/, '')}${sign}${hh}:${mm}`;
+}
+
+check('the same deadline spelled two ways gets the same verdict', () => {
+  // `pastDue` compares `new Date(dueAt).getTime()` against `Date.now()`, and its
+  // comment claims that "needs no timezone of its own". That claim is the reason
+  // an instructor in one timezone can set a deadline a cadet in another meets
+  // correctly, and nothing pinned it. Apps Script runs in the *script's*
+  // timezone rather than the machine's, so a regression here would not show up
+  // until it was in the field, on one detachment, for one cadet.
+  const proxy = detachment();
+  // Deliberately close to the boundary, and deliberately a *positive* offset.
+  // Thirty minutes past with `+11:00` means a server that ignored the offset
+  // would read the same string as ten and a half hours in the *future* and
+  // accept the submission — so the two spellings disagree and this goes red. An
+  // hour-old instant with `-05:00` would stay past under the same bug, and the
+  // test would pass while the thing it guards was broken.
+  const instant = new Date(Date.now() - 30 * 60 * 1000);
+  const spellings = { req_utc: instant.toISOString(), req_offset: offsetSpelling(instant, 11 * 60) };
+  const verdicts = {};
+  for (const [id, dueAt] of Object.entries(spellings)) {
+    proxy.root.put(['requests'], `${id}.json`, {
+      id, formId: 'form_1', status: 'open', asClass: 'AS200', space: 'shared',
+      assignedUsernames: [], dueAt,
+    });
+    verdicts[id] = proxy.post({
+      action: 'submit', idToken: as('cadet'), requestId: id, answers: { q1: 7 },
+    }).ok;
+  }
+  if (verdicts.req_utc !== verdicts.req_offset) {
+    throw new Error(`one instant, two verdicts — Z=${verdicts.req_utc} offset=${verdicts.req_offset}`);
+  }
+  if (verdicts.req_utc !== false) {
+    throw new Error('a half-hour-old deadline was enforced in neither spelling');
+  }
+});
+
+check('a deadline that passed a minute ago is already enforced', () => {
+  // The day-apart checks above pin the direction but not the tightness: a check
+  // comparing calendar days rather than instants would pass every one of them.
+  // The case that actually happens is a cadet submitting just after midnight on
+  // the due date, which is minutes past, not a day.
+  const proxy = detachment();
+  const inSeconds = (s) => new Date(Date.now() + s * 1000).toISOString();
+
+  proxy.root.put(['requests'], 'req_justlate.json', {
+    id: 'req_justlate', formId: 'form_1', status: 'open', asClass: 'AS200', space: 'shared',
+    assignedUsernames: [], dueAt: inSeconds(-60),
+  });
+  if (proxy.post({
+    action: 'submit', idToken: as('cadet'), requestId: 'req_justlate', answers: { q1: 7 },
+  }).ok) throw new Error('a deadline sixty seconds past was still accepting submissions');
+
+  // And the half that keeps it honest, at the same granularity.
+  proxy.root.put(['requests'], 'req_justsoon.json', {
+    id: 'req_justsoon', formId: 'form_1', status: 'open', asClass: 'AS200', space: 'shared',
+    assignedUsernames: [], dueAt: inSeconds(600),
+  });
+  const soon = proxy.post({
+    action: 'submit', idToken: as('cadet'), requestId: 'req_justsoon', answers: { q1: 7 },
+  });
+  if (!soon.ok) throw new Error(`a deadline ten minutes away was refused: ${soon.error}`);
+});
+
+check('a closed request says it is closed, not that the deadline passed', () => {
+  // Both refusals apply to a request closed after its due date, and the cadet
+  // sees exactly one sentence. The order in `doPost` decides which, so pin it:
+  // "closed" is the state an instructor acts on, and the deadline message sends
+  // the cadet to ask for a reopen that would not help while the status stands.
+  const proxy = detachment();
+  proxy.root.put(['requests'], 'req_both.json', {
+    id: 'req_both', formId: 'form_1', status: 'closed', asClass: 'AS200', space: 'shared',
+    assignedUsernames: [], dueAt: inDays(-1),
+  });
+  const out = proxy.post({
+    action: 'submit', idToken: as('cadet'), requestId: 'req_both', answers: { q1: 7 },
+  });
+  if (out.ok) throw new Error('a closed, past-due request accepted a submission');
+  if (!/closed/i.test(out.error)) throw new Error(`leads with the wrong refusal: ${out.error}`);
+});
+
+check('a past-due request stays in the cadet bundle, so the client can say why', () => {
+  // `buildBundle` filters the opening half of the window and not the closing
+  // half, which is the asymmetry worth pinning. The cadet is meant to see a card
+  // carrying a reason from `whyClosed`, not a request that silently vanished —
+  // and a vanished request is indistinguishable from one that was never issued.
+  // Filtering this end of the window would read as tidying up and would delete
+  // the only explanation the cadet ever gets.
+  //
+  // Written on 23 Dec 2026 as "deliberately does not filter the window", which
+  // the 1.5.0 draft and `opensAt` filter made half wrong. The three checks
+  // below are the other half, and this one is the guard against a later reading
+  // of them that filters everything.
+  const proxy = detachment();
+  proxy.root.put(['requests'], 'req_stale.json', {
+    id: 'req_stale', formId: 'form_1', status: 'open', asClass: 'AS200', space: 'shared',
+    assignedUsernames: [], dueAt: inDays(-1),
+  });
+  const bundle = proxy.post({ action: 'bundle', idToken: as('cadet') }).bundle;
+  if (!bundle.requests.map((r) => r.id).includes('req_stale')) {
+    throw new Error('the bundle dropped a past-due request, so the cadet is told nothing');
+  }
+  // Offered, and still refused — which is the pair that makes the greyed card
+  // honest rather than decorative.
+  if (proxy.post({
+    action: 'submit', idToken: as('cadet'), requestId: 'req_stale', answers: { q1: 7 },
+  }).ok) throw new Error('offered and accepted — the window is not enforced at all');
+});
+
+const CANARY = 'ask-about-the-flight-commander';
+
+/**
+ * Seeds a request whose form carries a sentence nothing else in the fixture
+ * contains, so "did the questions travel" can be asked of the whole bundle
+ * rather than of the keys we remembered to look at.
+ */
+function unissued(proxy, id, extra) {
+  proxy.root.put(['forms'], `form_${id}.json`, {
+    id: `form_${id}`,
+    name: 'Unissued',
+    sections: [{ title: 'Section', items: [{ id: 'q1', type: 'text', label: CANARY }] }],
+  });
+  var record = {
+    id: `req_${id}`, formId: `form_${id}`, title: `${CANARY} title`,
+    asClass: 'AS200', space: 'shared', assignedUsernames: [],
+  };
+  for (const key of Object.keys(extra)) record[key] = extra[key];
+  proxy.root.put(['requests'], `req_${id}.json`, record);
+}
+
+check('a draft never reaches the cadet, questions and title included', () => {
+  // The client drops `status === 'draft'` at render. That hid it from the
+  // screen and not from the browser, which is a different thing.
+  const proxy = detachment();
+  unissued(proxy, 'draft', { status: 'draft' });
+  const bundle = proxy.post({ action: 'bundle', idToken: as('cadet') }).bundle;
+  if (bundle.requests.map((r) => r.id).includes('req_draft')) {
+    throw new Error('a draft was sent to a cadet');
+  }
+  if (bundle.forms.form_draft) throw new Error('a draft form was sent to a cadet');
+  if (JSON.stringify(bundle).includes(CANARY)) {
+    throw new Error('the draft question text reached the cadet by some other route');
+  }
+});
+
+check('a request dated to open later never reaches the cadet either', () => {
+  const proxy = detachment();
+  unissued(proxy, 'early', { status: 'open', opensAt: inDays(7) });
+  const bundle = proxy.post({ action: 'bundle', idToken: as('cadet') }).bundle;
+  if (bundle.requests.map((r) => r.id).includes('req_early')) {
+    throw new Error('an unopened request was sent to a cadet');
+  }
+  if (bundle.forms.form_early) throw new Error('an unopened form was sent to a cadet');
+  if (JSON.stringify(bundle).includes(CANARY)) {
+    throw new Error('the unopened question text reached the cadet by some other route');
+  }
+});
+
+check('a closed request still reaches the cadet, so the card can say why', () => {
+  // The over-filtering guard, and the reason the filter names `draft` rather
+  // than everything that is not `open`. `whyClosed` has a branch for a closed
+  // request and the list has an "include closed" filter, so a cadet who looks
+  // for one is meant to find it.
+  const proxy = detachment();
+  unissued(proxy, 'shut', { status: 'closed' });
+  const bundle = proxy.post({ action: 'bundle', idToken: as('cadet') }).bundle;
+  if (!bundle.requests.map((r) => r.id).includes('req_shut')) {
+    throw new Error('a closed request was filtered out, so the cadet cannot be told why');
+  }
+});
+
+check('a window that closes before it opens is refused outright', () => {
+  // Found on staging 28 Dec 2026. Nothing downstream catches it, because the
+  // two halves never fail together: `opensLater` refuses until the open date,
+  // `pastDue` refuses from then on, and a request dated to open later is never
+  // announced — so it fails completely and tells nobody.
+  const proxy = detachment();
+  const out = proxy.post({
+    action: 'saveRequest', idToken: as('instructor'),
+    request: {
+      id: 'req_impossible', formId: 'form_1', status: 'open', asClass: 'AS200',
+      space: 'shared', assignedUsernames: [], opensAt: inDays(1), dueAt: inDays(-1),
+    },
+  });
+  if (out.ok) throw new Error('a request that closes before it opens was stored');
+  if (proxy.root.read(['requests'], 'req_impossible.json')) {
+    throw new Error('refused, and written anyway');
+  }
+  // Cadre read `result.error` verbatim, so it carries the fix as well as the fault.
+  if (!/close before it opens/i.test(out.error)) throw new Error(out.error);
+  if (out.error.split('.').filter((part) => part.trim()).length < 2) {
+    throw new Error(`names the fault but not what to check: ${out.error}`);
+  }
+});
+
+check('one date in both fields is a legitimate single-day window', () => {
+  // The half that keeps the guard from being a blanket refusal. `fromDateInput`
+  // gives Opens the start of its day and Due the end of the same one, so the two
+  // values sit a full day apart and are not a contradiction.
+  //
+  // What this pins against is the plausible wrong implementation: comparing the
+  // calendar dates rather than the instants. `opensAt.slice(0, 10) >=
+  // dueAt.slice(0, 10)` reads as equivalent and refuses every single-day window
+  // — verified by mutation, 28 Dec 2026. Switching the real comparison from `>`
+  // to `>=` does *not* redden this check, because a start-of-day and an
+  // end-of-day instant are never equal; that mutation was tried first and
+  // passed, which is why it is named here rather than left as the assumption.
+  const proxy = detachment();
+  const day = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const out = proxy.post({
+    action: 'saveRequest', idToken: as('instructor'),
+    request: {
+      id: 'req_oneday', formId: 'form_1', status: 'open', asClass: 'AS200',
+      space: 'shared', assignedUsernames: [],
+      opensAt: `${day}T00:00:00.000Z`, dueAt: `${day}T23:59:59.000Z`,
+    },
+  });
+  if (!out.ok) throw new Error(`a one-day window was refused: ${out.error}`);
+});
+
+check('an unreadable date does not trip the window guard', () => {
+  // Same reasoning as `pastDue`, which leaves an unparseable due date
+  // answerable: refuse a conflict that can be proved, never one that cannot be
+  // read. A date this guard cannot parse is a different fault and not this one.
+  const proxy = detachment();
+  const out = proxy.post({
+    action: 'saveRequest', idToken: as('instructor'),
+    request: {
+      id: 'req_vague', formId: 'form_1', status: 'open', asClass: 'AS200',
+      space: 'shared', assignedUsernames: [], opensAt: 'whenever', dueAt: inDays(-1),
+    },
+  });
+  if (!out.ok) throw new Error(`an unreadable opening date was treated as a conflict: ${out.error}`);
+});
+
+check('the unopened refusal reads as a whole thought, like the deadline one', () => {
+  // The check the 1.5.0 plan found had been applied to one refusal and not its
+  // mirror. Same shape as the deadline test above, deliberately.
+  const proxy = detachment();
+  proxy.root.put(['requests'], 'req_notyet.json', {
+    id: 'req_notyet', formId: 'form_1', status: 'open', asClass: 'AS200', space: 'shared',
+    assignedUsernames: [], opensAt: inDays(7),
+  });
+  const message = proxy.post({
+    action: 'submit', idToken: as('cadet'), requestId: 'req_notyet', answers: {},
+  }).error;
+  if (!/\.$/.test(message)) throw new Error(`does not end in a full stop: ${message}`);
+  if (message.split('.').filter((part) => part.trim()).length < 2) {
+    throw new Error(`states the refusal but not what to do instead: ${message}`);
+  }
+  if (/\b1\.[0-9]|version|update|upgrade/i.test(message)) {
+    throw new Error(`names a version, and this string outlives the release: ${message}`);
+  }
+});
+
 /* ------------------------------------------------------------------ *
  * the audit read — 1.5.0
  * ------------------------------------------------------------------ */

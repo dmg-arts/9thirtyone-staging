@@ -146,11 +146,45 @@ side" as ordinary prose. That is correct. Do not reconcile them.
 
    Never say "no outside libraries" flat. A detachment's IT reviewer disproves it in five minutes and then has reason to doubt claims 1–5, which are true and matter far more.
 
+7b. **"Works offline" needs its half stated, and five documents got this wrong.** The app *opens* offline — the shell is precached and a cadet's issued feedback is held on the device — but **submitting needs a connection in proxy mode**, which is the mode every detachment with cadets must run. The queue in `js/storage/queue.js` is real and covers direct mode only; `submitViaProxy` never reaches `runWrite`. Corrected 23 Dec 2026 in `README.md`, `docs/WHY.md` (twice), `privacy.html`, `user-introduction.html` and `overview.html`.
+
+   > Say: it opens offline; submitting needs a signal. And, to a cadet, that a part-finished answer is not saved — so submit in range rather than filling it in to send later.
+
+   Never say "it works offline" unqualified, "answers written with no signal are held and sent when the connection returns", or anything naming IndexedDB or a pending indicator on the submit path. This is guard 7's failure mode with a wider blast radius: it was in the cadet-facing introduction and the privacy policy, it is disproved by turning off wifi, and the cadet it misleads loses their answers finding out. **If the proxy queue ships, this guard is what gets reverted — not before.**
+
 8. **Instructors read the whole shared space, and copy must not imply otherwise.** `allResponses` and `catalog` are open to the instructor role (`ACTIONS` in `tools/proxy/Code.gs`); only the By-instructor view is narrowed, server-side in `readPeople`. Confirmed open by decision on 23 Oct 2026, because a detachment's instructors are cadet upperclassmen teaching lowerclassmen and analysis is what the role is for — see the header of `js/people-scope.js`.
 
    > Say: every instructor can read the detachment's shared feedback, and By instructor shows them their own results.
 
    Never say an instructor sees "only the feedback they created", "only their own", or anything else that draws a wall between instructors. The cadre demo deck said "results for the feedback they created" on 22 Oct, which is how this guard came to be written: cadre would have repeated it to twelve cadet-instructors, and the first one to open Responses & analysis would have found it untrue. This is an overclaim of *confidentiality*, which is the expensive kind — a cadet who was told their words stayed with cadre has been misled about who reads them, and no later correction unreads it.
+
+9. **Anonymity is not attribution-proof, and copy must not imply it is.** `identifyRespondent` in `ACTIONS` (`tools/proxy/Code.gs`) lets a commander or database administrator link an anonymous response to its author. Disclosed from 22 Dec 2026 by decision, after `how-to-guide.html` was found asserting that "no role anywhere in the app can reveal who wrote an anonymous answer" — which was false.
+
+   > Say: an answer is not attributed, and nobody reads it back to a name in the ordinary course of using the app. The exception is a deliberate, role-restricted, always-logged action that exists for the cases where a detachment is legally obliged to identify an author.
+
+   Never say *cannot be traced*, *impossible to identify*, *no one can tell who wrote it*, or *the link does not exist*. The stored record genuinely carries no name — that part is true and worth saying — but a receipt and its response share a moment in time, which is the unavoidable cost of being able to say who still owes feedback. **This is an overclaim of confidentiality, the expensive kind**, for the same reason as claim 8: a cadet told their answer could never be traced has been misled about something no software in somebody's Google account can deliver, and no later correction unreads it.
+
+10. **Two-factor authentication on the Det Google Account is a requirement of fielding the app, not advice.** One account holds the folder, the submission server and every response, so every other access claim in the documentation reduces to "nobody else can sign into that account."
+
+    > Say: a requirement. Hardware security keys, more than one enrolled, because a shared unit account whose second factor is one person's phone locks the detachment out the term they leave.
+
+    Never soften it to "recommended", "strongly encouraged", or "best practice".
+
+    **Do not go looking for a DoDI or DAFI to cite — the search was done on 22 Dec 2026 and came back empty.** Every DoD and Air Force issuance on authentication is scoped to DoD networks and DoD information systems, and this app is neither. Citing one anyway is the failure in guard 7: a reviewer disproves it by reading the issuance's own scope paragraph, and then has reason to doubt claims 1–5. Say instead that no such issuance requires it, that the requirement is ours, and that it rests on the architecture — one account holds everything, so a password alone does not make "only that account can read it" true. The only authority likely to actually bind is the **institution's** own rule for accounts handling student records, and copy should point the reader at that rather than assert one.
+
+    A further reason not to reach for DoD policy here: the nearest issuances that *do* mention personal accounts are about not conducting official business in them. Raising that thread in an install guide invites "why is detachment feedback in a Gmail account?" — a question already answered by the data-residency reasoning, and reframing a settled decision as a doubt costs more than the citation would buy.
+
+11. **Audit entries are kept for 24 months.** A specific number, protected for the same reason as claim 3: it is checkable. Pruning is an administrator action at a yearly boundary, so 24 months is a **floor, not an average**, and nothing happens automatically.
+
+    > Say: kept 24 months, then removed by an administrator; roughly an instructor's tenure, so the log outlives the people it records.
+
+    Never say "about two years", "indefinitely", or "until deleted".
+
+12. **A cadet's device receives only issued feedback.** `buildBundle` (`tools/proxy/Code.gs`) drops drafts, and requests dated to open later, before the response is built — so an unissued form's questions and title never reach the browser. Added 28 Dec 2026, when the filter was found missing: the client hid both states at render and nothing stopped the device from holding them.
+
+    > Say: a form that has not been issued is not sent to the device, so there is nothing on it to find early.
+
+    Never extend the promise to *past-due* or *closed* feedback. Those are still sent, deliberately, so the cadet can read a card explaining why they cannot answer — a blanket "your device only holds what you can answer right now" is false, and the asymmetry is the design rather than an oversight. Never describe the old behaviour as harmless on the grounds that the list hid it: hiding at render is not a control against the person holding the browser, and saying so invites a reviewer to check.
 
 ---
 
